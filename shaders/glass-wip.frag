@@ -1,0 +1,790 @@
+
+#version 440
+
+layout(location = 0) in vec2 qt_TexCoord0;
+layout(location = 0) out vec4 fragColor;
+
+layout(std140, binding = 0) uniform buf {
+    mat4 qt_Matrix;
+    float qt_Opacity;
+
+    vec2 panelSize;
+
+    // Refraction Parameters
+    float mu;
+    float backgroundGap;
+    float dispersion;
+    float disp_power;
+    int colours;
+    float blurStrength;
+    float blurPower;
+    float blurScale;
+
+    // Lens Profile Parameters
+    float n_x;
+    float n_y;
+    float n_z;
+    float a;
+    float g;
+    float b;
+
+    // Lens Deformation Parameters
+    float c;
+    float t;
+    float d;
+    float l;
+    float f;
+
+    // Lens Ripple Parameters
+    float amplitude;
+    float amp_w;
+    float amp_d;
+    float v_wave;
+    float rate_exp;
+    float c_w;
+    float c_d;
+    float d_w;
+    float d_d;
+    float n_r;
+    float c_o;
+    float c_f;
+    float x_r;
+    float y_r;
+    float t_t;
+
+    // Intersection Solver
+    int maxIterations;
+    int solverMode;
+    int debugMode;
+
+    // Mapping Coordinate Conversion
+    vec4 sourceRect;
+
+    // Tint Parameters
+    vec4 tintParams;
+
+};
+
+layout(binding = 1) uniform sampler2D source;
+layout(binding = 2) uniform sampler2D blur1;
+layout(binding = 3) uniform sampler2D blur2;
+layout(binding = 4) uniform sampler2D blur3;
+layout(binding = 5) uniform sampler2D blur4;
+
+#define p_r vec2(x_r, y_r)
+
+struct Function {
+    float value;
+    vec2 gradient;
+};
+
+// ========================================================================
+// HELPERS
+// ========================================================================
+
+float powInt(float x, uint n) {
+    float result = 1.0;
+    float base = x;
+
+    while (n > 0u) {
+        if ((n & 1u) != 0u)
+            result *= base;
+
+        base *= base;
+        n >>= 1u;
+    }
+
+    return result;
+}
+
+vec3 wavelengthToRGB(float nm) {
+    if (nm < 380.0 || nm > 750.0)
+        return vec3(0.0);
+
+    if (nm < 440.0)
+        return vec3((440.0 - nm) / 60.0, 0.0, 1.0);
+
+    if (nm < 490.0)
+        return vec3(0.0, (nm - 440.0) / 50.0, 1.0);
+
+    if (nm < 510.0)
+        return vec3(0.0, 1.0, (510.0 - nm) / 20.0);
+
+    if (nm < 580.0)
+        return vec3((nm - 510.0) / 70.0, 1.0, 0.0);
+
+    if (nm < 645.0)
+        return vec3(1.0, (645.0 - nm) / 65.0, 0.0);
+
+    return vec3(1.0, 0.0, 0.0);
+}
+
+vec4 p2c(vec2 point) {
+    vec2 uv = point / panelSize;
+    vec2 backgroundUV = sourceRect.xy + uv * sourceRect.zw;
+
+    return texture(source, backgroundUV);
+}
+
+vec4 p2cBlur(vec2 point, float pathLength) {
+
+    // ========================================================
+    // PATH-DEPENDENT BLUR
+    // ========================================================
+
+    float referenceLength = 2.0 * b;
+
+    float ratio = max(
+        pathLength / max(referenceLength, 0.001),
+        0.0
+    );
+
+    float sigma = blurStrength * pow(ratio, blurPower);
+
+    // Maximum supported standard deviation: 8 pixels
+    sigma = clamp(sigma, 0.0, 8.0);
+
+    if (sigma < 0.01)
+        return p2c(point);
+
+    // ========================================================
+    // GAUSSIAN KERNEL
+    // ========================================================
+
+    // Truncate the Gaussian at 3 standard deviations
+    int radius = int(ceil(3.0 * sigma));
+
+    float sigma2 = sigma * sigma;
+
+    vec2 uv = point / panelSize;
+    vec2 backgroundUV = sourceRect.xy + uv * sourceRect.zw;
+
+    vec2 texel = sourceRect.zw / panelSize;
+
+    vec4 colour = vec4(0.0);
+    float weightSum = 0.0;
+
+    for (int y = -radius; y <= radius; y++) {
+        for (int x = -radius; x <= radius; x++) {
+
+            vec2 offset = vec2(float(x), float(y));
+
+            float distance2 = dot(offset, offset);
+
+            // Gaussian weighting
+            float weight = exp(
+                -distance2 / (2.0 * sigma2)
+            );
+
+            vec2 sampleUV = backgroundUV + offset * texel;
+
+            colour += texture(source, sampleUV) * weight;
+
+            weightSum += weight;
+        }
+    }
+
+    return colour / weightSum;
+}
+
+vec4 p2cKawase(vec2 point, float blurRadius) {
+    vec2 uv = point / panelSize;
+    vec2 bgUV = sourceRect.xy + uv * sourceRect.zw;
+    vec2 texel = sourceRect.zw / panelSize;
+
+    vec2 o = texel * blurRadius;
+
+    vec4 sum = vec4(0.0);
+
+    sum += texture(source, bgUV + vec2(-o.x, -o.y));
+    sum += texture(source, bgUV + vec2( o.x, -o.y));
+    sum += texture(source, bgUV + vec2(-o.x,  o.y));
+    sum += texture(source, bgUV + vec2( o.x,  o.y));
+
+    sum += texture(source, bgUV + vec2(-2.0 * o.x, 0.0));
+    sum += texture(source, bgUV + vec2( 2.0 * o.x, 0.0));
+    sum += texture(source, bgUV + vec2(0.0, -2.0 * o.y));
+    sum += texture(source, bgUV + vec2(0.0,  2.0 * o.y));
+
+    return sum / 8.0;
+}
+
+vec4 sampleTex(sampler2D tex, vec2 point) {
+    vec2 uv = point / panelSize;
+    vec2 backgroundUV = sourceRect.xy + uv * sourceRect.zw;
+
+    return texture(tex, backgroundUV);
+}
+
+vec4 sampleBlurred(vec2 point, float blurLevel) {
+    float t = clamp(blurLevel, 0.0, 4.0);
+
+    if (t < 1.0) {
+        return mix(
+            sampleTex(source, point),
+            sampleTex(blur1, point),
+            t
+        );
+    }
+    else if (t < 2.0) {
+        return mix(
+            sampleTex(blur1, point),
+            sampleTex(blur2, point),
+            t - 1.0
+        );
+    }
+    else if (t < 3.0) {
+        return mix(
+            sampleTex(blur2, point),
+            sampleTex(blur3, point),
+            t - 2.0
+        );
+    }
+    else {
+        return mix(
+            sampleTex(blur3, point),
+            sampleTex(blur4, point),
+            t - 3.0
+        );
+    }
+}
+
+float blurFromPath(float pathLength) {
+    float referenceLength = max(2.0 * b, 0.001);
+
+    float ratio = max(pathLength / referenceLength, 0.0);
+
+    float level = blurStrength * pow(ratio, blurPower);
+
+    return clamp(level, 0.0, 4.0);
+}
+
+float mu_lambda(float lambda) {
+    return mu + (dispersion * 1000000 / (lambda * lambda));
+}
+
+float transmission(float pathLength, vec3 spectralMask) {
+
+    vec3 tint = clamp(tintParams.rgb, 0.0, 1.0);
+    float strength = max(tintParams.a, 0.0);
+
+    float maskSum = max(
+        dot(spectralMask, vec3(1.0)),
+        0.00001
+    );
+
+    float absorptionFactor =
+        1.0 - dot(tint, spectralMask) / maskSum;
+
+    float absorption = strength * absorptionFactor;
+
+    return exp(-absorption * pow(pathLength, disp_power));
+}
+
+
+// ========================================================================
+// GLASS CALCULUS
+// ========================================================================
+
+Function drop(vec2 point) {
+    float dx    = point.x - x_r;
+    float dy    = point.y - y_r;
+    // JELLY
+    // float value = 1.0 * amp_d * sin(6 * t_t * t_t) * exp(-(c_d * 0.1 * ((dx * dx) + (dy * dy)) + 0.1 * d_d * t_t * t_t));
+    float value = 1.0 * amp_d * exp(-(c_d * ((dx * dx) + (dy * dy)) + d_d * t_t * t_t));
+    float delx  = -2.0 * amp_d * c_d * value * dx;
+    float dely  = -2.0 * amp_d * c_d * value * dy;
+    return Function(value, vec2(delx, dely));
+}
+
+Function wave(vec2 point) {
+    float dx       = point.x - x_r;
+    float dy       = point.y - y_r;
+    float dl       = length(vec2(dx, dy));
+    float exp_part = dl - v_wave * pow(t_t, rate_exp);
+    float value    = amp_w * exp(-(c_w * (exp_part * exp_part) + d_w * t_t));
+    float delx     = -2.0 * c_w * value * exp_part * dx / dl;
+    float dely     = -2.0 * c_w * value * exp_part * dy / dl;
+    return Function(value, vec2(delx, dely));
+}
+
+Function ripple(vec2 point) {
+    Function wave_out = wave(point);
+    Function drop_out = drop(point);
+    float super       = wave_out.value + drop_out.value;
+    float super_exp1  = powInt(super, uint(n_r - 1));
+    float super_exp   = super_exp1 * super;
+    float time_factor = 1 - exp(-2.0 * t_t);
+    float value       = amplitude * time_factor * super_exp;
+    float del_common  = amplitude * time_factor * n_r * super_exp1;
+    float delx        = del_common * ((wave_out.gradient).x + (drop_out.gradient).x);
+    float dely        = del_common * ((wave_out.gradient).y + (drop_out.gradient).y);
+    return Function(value, vec2(delx, dely));
+}
+
+Function shape(vec2 point) {
+    float u     = point.x / a;
+    float v     = point.y / g;
+    float ct    = cos(t);
+    float st    = sin(t);
+    float u_nx1 = powInt(u, uint(n_x - 1));
+    float v_ny1 = powInt(v, uint(n_y - 1));
+    float u2    = u * u;
+    float v2    = v * v;
+    float value = (d * ((u_nx1 * u) + (v_ny1 * v))) + (l * ((ct * u2 * u) + (st * v2 * v))) + (c * ((ct * u) + (st * v))) + f;
+    float delx  = ((n_x * d * u_nx1) + (3 * l * ct * u2) + (c * ct)) / a;
+    float dely  = ((n_y * d * v_ny1) + (3 * l * st * v2) + (c * st)) / g;    
+    return Function(value, vec2(delx, dely));
+}
+
+Function field(vec2 point) {
+    Function Q    = shape(point);
+    Function R    = ripple(point);
+    float value   = Q.value + c_f * n_z * R.value;
+    vec2 gradient = Q.gradient + c_f * n_z * R.gradient;
+    return Function(value, gradient);
+}
+
+Function height(vec2 point) {
+    Function Q      = shape(point);
+    Function R      = ripple(point);
+    float F_value   = Q.value + c_f * n_z * R.value;
+    vec2 F_gradient = Q.gradient + c_f * n_z * R.gradient;
+    float F_root    = pow(F_value, (1 / n_z));
+    float value     = b * (F_root + (c_o * R.value));
+    vec2 gradient   = b * (((F_root * F_gradient) / (n_z * F_value)) + (c_o * R.gradient));
+    return Function(value, gradient);
+}
+
+// =========================================================================
+// MAIN FUNCTIONS
+// =========================================================================
+
+void render_col() {
+    vec2 pixel = qt_TexCoord0 * panelSize;
+
+    vec2 p = pixel - panelSize * 0.5;
+
+    // float q = shape(pixel);
+    Function F = field(p);
+    Function H = height(p);
+    Function R = ripple(p / a);
+    float z0 = H.value;
+    // vec2 g = H.gradient;
+    float q = F.value;
+
+    float aa = max(fwidth(q), 0.000001);
+    float mask = smoothstep(-aa, aa, q);
+
+    if (q <= 0.0) {
+        fragColor = vec4(0.0);
+        return;
+    }
+
+    // Entry point on upper surface
+    // vec3 P0 = vec3(pixel - panelSize * 0.5, b * sqrt(q));
+    vec3 P0 = vec3(p, z0);
+
+    // First refraction
+    vec3 I = vec3(0.0, 0.0, -1.0);
+    // vec3 N = normal(pixel, q);
+    vec3 N = normalize(vec3(-1.0 * H.gradient, 1.0));
+    vec3 T = refract(I, N, 1.0 / mu);
+
+    // Background plane
+    float bgZ = -b - backgroundGap;
+
+    // Distance along refracted ray
+    float s = (bgZ - P0.z) / T.z;
+
+    // Intersection with background plane
+    vec3 Pbg = P0 + s * T;
+
+    // Convert back to panel coordinates
+    vec2 samplePoint = Pbg.xy + panelSize * 0.5;
+
+    // Sample background
+    vec4 colour = p2c(samplePoint);
+
+    fragColor = colour * mask * qt_Opacity;
+
+    // fragColor = vec4(vec3(mask, 0.0, 0.0), mask * qt_Opacity);
+
+    // fragColor = vec4(
+    //     vec3(clamp(R.value * 0.5 + 0.5, 0.0, 1.0)),
+    //     1.0
+    // ) * mask * qt_Opacity;
+}
+
+void render_norm() {
+    vec2 pixel = qt_TexCoord0 * panelSize;
+    vec2 p = pixel - panelSize * 0.5;
+
+    Function F = field(p);
+
+    float q = F.value;
+
+    float aa = max(fwidth(q), 0.000001);
+    float mask = smoothstep(-aa, aa, q);
+
+    if (q <= 0.0) {
+        fragColor = vec4(0.0);
+        return;
+    }
+
+    Function H = height(p);
+
+    // Outward-facing upper surface normal
+    vec3 N = normalize(vec3(
+        -H.gradient,
+        1.0
+    ));
+
+    // Convert normal from [-1, 1] to [0, 1]
+    vec3 colour = N * 0.5 + 0.5;
+
+    fragColor = vec4(colour, 1.0) * mask * qt_Opacity;
+}
+
+void render_disp() {
+    vec2 pixel = qt_TexCoord0 * panelSize;
+
+    vec2 p = pixel - panelSize * 0.5;
+
+    // float q = shape(pixel);
+    Function F = field(p);
+    Function H = height(p);
+    Function R = ripple(p / a);
+    float z0 = H.value;
+    // vec2 g = H.gradient;
+    float q = F.value;
+
+    float aa = max(fwidth(q), 0.000001);
+    float mask = smoothstep(-aa, aa, q);
+
+    if (q <= 0.0) {
+        fragColor = vec4(0.0);
+        return;
+    }
+
+    // Entry point on upper surface
+    // vec3 P0 = vec3(pixel - panelSize * 0.5, b * sqrt(q));
+    vec3 P0 = vec3(p, z0);
+
+    // First refraction
+    vec3 I = vec3(0.0, 0.0, -1.0);
+    // vec3 N = normal(pixel, q);
+    vec3 N = normalize(vec3(-1.0 * H.gradient, 1.0));
+
+    // ============================================================
+    // CHROMATIC ABERRATION
+    // ============================================================
+
+    int samples = max(colours, 2);
+
+    float step_size = (750.0 - 380.0) / float(samples - 1);
+
+    vec3 rgbSum = vec3(0.0);
+    vec3 weightSum = vec3(0.0);
+    float alphaSum = 0.0;
+
+    // Background plane
+    float bgZ = -b - backgroundGap;
+
+    for (int i = 0; i < samples; i++) {
+
+        float lambda = 380.0 + float(i) * step_size;
+
+        // Spectral weighting
+        vec3 spectralMask = wavelengthToRGB(lambda);
+
+        // Refractive index for this wavelength
+        float mu_a = mu_lambda(lambda);
+
+        // Refraction through the same surface normal
+        vec3 T = refract(I, N, 1.0 / mu_a);
+
+        // Ray intersection with background plane
+        float s = (bgZ - P0.z) / T.z;
+
+        vec3 Pbg = P0 + s * T;
+
+        // Convert to panel coordinates
+        vec2 samplePoint = Pbg.xy + panelSize * 0.5;
+
+        // Sample background
+        vec4 tex = p2c(samplePoint);
+
+        // Accumulate spectral contributions
+        rgbSum += tex.rgb * spectralMask;
+        weightSum += spectralMask;
+        alphaSum += tex.a;
+    }
+
+    // Normalize the accumulated colour
+    vec3 rgb = rgbSum / max(weightSum, vec3(0.00001));
+    float alpha = alphaSum / float(samples);
+
+    fragColor = vec4(rgb, alpha) * mask * qt_Opacity;
+
+}
+
+void render_abs() {
+    vec2 pixel = qt_TexCoord0 * panelSize;
+
+    vec2 p = pixel - panelSize * 0.5;
+
+    Function F = field(p);
+    Function H = height(p);
+    Function R = ripple(p / a);
+
+    float z0 = H.value;
+    float q = F.value;
+
+    float aa = max(fwidth(q), 0.000001);
+    float mask = smoothstep(-aa, aa, q);
+
+    if (q <= 0.0) {
+        fragColor = vec4(0.0);
+        return;
+    }
+
+    // Entry point on upper surface
+    vec3 P0 = vec3(p, z0);
+
+    // First refraction
+    vec3 I = vec3(0.0, 0.0, -1.0);
+    vec3 N = normalize(vec3(-H.gradient, 1.0));
+
+    // ============================================================
+    // CHROMATIC ABERRATION
+    // ============================================================
+
+    int samples = max(colours, 2);
+
+    float step_size = (750.0 - 380.0) / float(samples - 1);
+
+    vec3 rgbSum = vec3(0.0);
+    vec3 weightSum = vec3(0.0);
+    float alphaSum = 0.0;
+
+    // Background plane
+    float bgZ = -b - backgroundGap;
+
+    // Lower glass plane
+    float exitZ = -b;
+
+    for (int i = 0; i < samples; i++) {
+
+        float lambda = 380.0 + float(i) * step_size;
+
+        // Spectral weighting
+        vec3 spectralMask = wavelengthToRGB(lambda);
+
+        // Refractive index for this wavelength
+        float mu_a = mu_lambda(lambda);
+
+        // Refraction
+        vec3 T = refract(I, N, 1.0 / mu_a);
+
+        // ========================================================
+        // GLASS EXIT INTERSECTION
+        // ========================================================
+
+        // A non-downward ray cannot reach the lower plane
+        if (T.z >= -0.00001) {
+            continue;
+        }
+
+        float sExit = (exitZ - P0.z) / T.z;
+
+        vec3 PExit = P0 + sExit * T;
+
+        // Approximate distance inside the glass
+        float pathLength = sExit > 0.0
+                         ? length(PExit - P0)
+                         : 0.0;
+
+        // ========================================================
+        // BACKGROUND INTERSECTION
+        // ========================================================
+
+        float sBg = (bgZ - P0.z) / T.z;
+
+        vec3 Pbg = P0 + sBg * T;
+
+        vec2 samplePoint = Pbg.xy + panelSize * 0.5;
+
+        vec4 tex = p2c(samplePoint);
+
+        // ========================================================
+        // BEER-LAMBERT ABSORPTION
+        // ========================================================
+
+        float trans = transmission(
+            pathLength,
+            spectralMask
+        );
+
+        // ========================================================
+        // COLOUR SUMMATION
+        // ========================================================
+
+        rgbSum += tex.rgb * spectralMask * trans;
+        weightSum += spectralMask;
+        alphaSum += tex.a;
+    }
+
+    vec3 rgb = rgbSum / max(weightSum, vec3(0.00001));
+    float alpha = alphaSum / float(samples);
+
+    fragColor = vec4(rgb, alpha) * mask * qt_Opacity;
+}
+
+void render_blur() {
+    vec2 pixel = qt_TexCoord0 * panelSize;
+
+    vec2 p = pixel - panelSize * 0.5;
+
+    Function F = field(p);
+    Function H = height(p);
+    Function R = ripple(p / a);
+
+    float z0 = H.value;
+    float q = F.value;
+
+    float aa = max(fwidth(q), 0.000001);
+    float mask = smoothstep(-aa, aa, q);
+
+    if (q <= 0.0) {
+        fragColor = vec4(0.0);
+        return;
+    }
+
+    // Entry point on upper surface
+    vec3 P0 = vec3(p, z0);
+
+    // First refraction
+    vec3 I = vec3(0.0, 0.0, -1.0);
+    vec3 N = normalize(vec3(-H.gradient, 1.0));
+
+    // ============================================================
+    // CHROMATIC ABERRATION
+    // ============================================================
+
+    int samples = max(colours, 2);
+
+    float step_size = (750.0 - 380.0) / float(samples - 1);
+
+    vec3 rgbSum = vec3(0.0);
+    vec3 weightSum = vec3(0.0);
+    float alphaSum = 0.0;
+
+    // Background plane
+    float bgZ = -b - backgroundGap;
+
+    // Lower glass plane
+    float exitZ = -b;
+
+    for (int i = 0; i < samples; i++) {
+
+        float lambda = 380.0 + float(i) * step_size;
+
+        // Spectral weighting
+        vec3 spectralMask = wavelengthToRGB(lambda);
+
+        // Refractive index for this wavelength
+        float mu_a = mu_lambda(lambda);
+
+        // Refraction
+        vec3 T = refract(I, N, 1.0 / mu_a);
+
+        // ========================================================
+        // GLASS EXIT INTERSECTION
+        // ========================================================
+
+        // A non-downward ray cannot reach the lower plane
+        if (T.z >= -0.00001) {
+            continue;
+        }
+
+        float sExit = (exitZ - P0.z) / T.z;
+
+        vec3 PExit = P0 + sExit * T;
+
+        // Approximate distance inside the glass
+        float pathLength = sExit > 0.0
+                         ? length(PExit - P0)
+                         : 0.0;
+
+        // ========================================================
+        // BACKGROUND INTERSECTION
+        // ========================================================
+
+        float sBg = (bgZ - P0.z) / T.z;
+
+        vec3 Pbg = P0 + sBg * T;
+
+        vec2 samplePoint = Pbg.xy + panelSize * 0.5;
+
+        // vec4 tex = p2cBlur(samplePoint, pathLength);
+
+        // float blurRadius = blurScale * pow(pathLength / max(2.0 * b, 0.001), blurPower);
+        // vec4 tex = p2cKawase(samplePoint, blurRadius);
+
+        // float pathLength = length(Pbg - P0);
+        float blurLevel = blurFromPath(pathLength);
+        vec4 tex = sampleBlurred(samplePoint, blurLevel);
+
+        // ========================================================
+        // BEER-LAMBERT ABSORPTION
+        // ========================================================
+
+        float trans = transmission(
+            pathLength,
+            spectralMask
+        );
+
+        // ========================================================
+        // COLOUR SUMMATION
+        // ========================================================
+
+        rgbSum += tex.rgb * spectralMask * trans;
+        weightSum += spectralMask;
+        alphaSum += tex.a;
+    }
+
+    vec3 rgb = rgbSum / max(weightSum, vec3(0.00001));
+    float alpha = alphaSum / float(samples);
+
+    fragColor = vec4(rgb, alpha) * mask * qt_Opacity;
+}
+
+
+// =========================================================================
+// MODE PICKER
+// =========================================================================
+
+void main() {
+    switch(debugMode){
+        case 0:
+            render_col();
+            break;
+
+        case 1:
+            render_norm();
+            break;
+
+        case 2:
+            render_disp();
+            break;
+
+        case 3:
+            render_abs();
+            break;
+
+        case 4:
+            render_blur();
+            break;
+    }
+}
