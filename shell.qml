@@ -105,6 +105,14 @@ ShellRoot {
             }
         }
 
+        // Environment map for the glass and metal shaders to sample.
+        Image {
+            id: environmentTexture
+            source: Qt.resolvedUrl("assets/unify-studio-env.png")
+            visible: false
+            smooth: true
+        }
+
         // Captures the test scene without including the glass itself.
         // Keeping the full scene available permits sampling beyond the card.
         ShaderEffectSource {
@@ -127,7 +135,7 @@ ShellRoot {
             // Optical / geometric parameters
             property real refractiveIndex: 1.5
             property real backgroundGap: 50 //* lensScale
-            property real dispersion: 0.01
+            property real dispersion: 0.03
             property real disp_power: 3
             property int colours: 6
             property real blurStrength: .3
@@ -139,7 +147,7 @@ ShellRoot {
             property real n_x: 4
             property real n_y: 4
             property real n_z: 2
-            property real amplitude: .47 * lensScale
+            property real amplitude: .67 * lensScale
             property real amp_w: 3.0
             property real amp_d: 4.25
             property real v_wave: 170 * lensScale
@@ -170,103 +178,48 @@ ShellRoot {
             property real t_d: Math.min(progress, t_m)
             property real t_w: Math.max(progress - t_m, 0.0)
 
-            property real animFrom: 0.0
+            property real clockTime: 0.0
+            property real timeScale: 1.5
 
-            NumberAnimation {
-                id: rippleAnim
+            property int nextRippleSlot: 0
+            property int pressedRippleSlot: -1
 
-                target: glass
-                property: "progress"
+            property vector4d ripple0: Qt.vector4d(0, 0, -1, -1)
+            property vector4d ripple1: Qt.vector4d(0, 0, -1, -1)
+            property vector4d ripple2: Qt.vector4d(0, 0, -1, -1)
+            property vector4d ripple3: Qt.vector4d(0, 0, -1, -1)
 
-                from: glass.animFrom
-                to: glass.t_m + glass.t_e
-
-                duration: Math.max(
-                    1,
-                    Math.round(400 * (glass.t_m + glass.t_e - glass.animFrom))
-                )
-
-                easing.type: Easing.Linear
-            }
-
-            // Only pause if the mouse is STILL pressed when we reach t_m.
-            // onProgressChanged: {
-            //     if (mouseArea.pressed && progress >= t_m && rippleAnim.running) {
-            //         rippleAnim.stop();
-            //         progress = t_m;
-            //     }
-            // }
-
-            onProgressChanged: {
-                if (mouseArea.pressed &&
-                    progress >= t_m &&
-                    rippleAnim.running &&
-                    !rippleAnim.paused) {
-
-                    rippleAnim.pause();
-                    progress = t_m;
+            function getRipple(i) {
+                switch (i) {
+                    case 0: return ripple0;
+                    case 1: return ripple1;
+                    case 2: return ripple2;
+                    default: return ripple3;
                 }
             }
 
-            // NumberAnimation on t_d {
-            //     id: rippleAnim
-            //     from: 0
-            //     to: 2.5
-            //     duration: 2000   // 2 seconds, change if you want faster/slower
-            //     running: true
-            //     loops: Animation.Infinite
-            // }
+            function setRipple(i, value) {
+                switch (i) {
+                    case 0: ripple0 = value; break;
+                    case 1: ripple1 = value; break;
+                    case 2: ripple2 = value; break;
+                    case 3: ripple3 = value; break;
+                }
+            }
 
-            // NumberAnimation {
-            //     id: rippleAnim
+            function moveRipple(i, x, y) {
+                const r = getRipple(i);
+                setRipple(i, Qt.vector4d(x, y, r.z, r.w));
+            }
 
-            //     target: glass
-            //     property: "t_t"
+            FrameAnimation {
+                id: rippleClock
+                running: true
 
-            //     // from: 0
-            //     to: glass.t_1
-            //     duration: 400 * (glass.t_1 - glass.t_t)
-
-            //     easing.type: Easing.Linear
-            //     loops: 1
-            // }
-
-
-            // NumberAnimation {
-            //     id: dropAnim
-
-            //     target: glass
-            //     property: "t_d"
-
-            //     from: glass.t_i
-            //     to: glass.t_m
-            //     duration: 400 * (glass.t_m - glass.t_i)
-
-            //     easing.type: Easing.Linear
-
-            //     // onFinished: {
-            //     //     if (glass.releasePending)
-            //     //         waveAnim.restart();
-            //     // }
-            // }
-
-            // NumberAnimation {
-            //     id: finishDropAnim
-
-            //     target: glass
-            //     property: "t_d"
-
-            //     to: glass.t_m
-            //     duration: 35
-
-            //     easing.type: Easing.OutQuad
-
-            //     onFinished: waveAnim.restart()
-            // }
-
-            // NumberAnimation {
-            //     id: waveAnim
-
+                onTriggered: {
+                    glass.clockTime = elapsedTime;
+                }
+            }
 
             property real a: glass.width * 0.35
             property real g: glass.height * 0.35
@@ -298,7 +251,7 @@ ShellRoot {
 
             // Glass absorption
             property vector4d tintParams: Qt.vector4d(
-                1.0, 0.0, 0.7, 0.000001 / (lensScale * lensScale * lensScale)
+                1.0, 0.0, 0.7, 0.0000003 / (lensScale * lensScale * lensScale)
             )
 
             // Intersection solver
@@ -312,6 +265,7 @@ ShellRoot {
                 anchors.fill: parent
 
                 property var source: sceneTexture
+                // property var environmentMap: environmentTexture
                 // property var source: blurBaseTex
                 property var blur1: kawase1Tex
                 property var blur2: kawase2Tex
@@ -365,6 +319,15 @@ ShellRoot {
                 // property real t_t: glass.t_t
                 property real t_d: glass.t_d
                 property real t_w: glass.t_w
+                property real clockTime: glass.clockTime
+                property real timeScale: glass.timeScale
+                property real t_i: glass.t_i
+                property real t_m: glass.t_m
+                property real t_e: glass.t_e
+                property vector4d ripple0: glass.ripple0
+                property vector4d ripple1: glass.ripple1
+                property vector4d ripple2: glass.ripple2
+                property vector4d ripple3: glass.ripple3
 
                 // Absorption Parameters
                 property vector4d tintParams: glass.tintParams
@@ -389,122 +352,6 @@ ShellRoot {
                 )
             }
 
-            // MouseArea {
-            //     anchors.fill: parent
-            //     acceptedButtons: Qt.LeftButton
-
-            //     onPressed: function(mouse) {
-            //         rippleAnim.stop();
-
-            //         glass.x_r = (mouse.x - glass.width * 0.5);
-            //         glass.y_r = (mouse.y - glass.height * 0.5);
-
-            //         glass.t_t = glass.t_i;
-            //         glass.t_1 = glass.t_m;
-
-            //         rippleAnim.start();
-            //     }
-
-            //     onPositionChanged: function(mouse) {
-            //         if (!pressed)
-            //             return;
-
-            //         glass.x_r = mouse.x - glass.width * 0.5;
-            //         glass.y_r = mouse.y - glass.height * 0.5;
-            //     }
-
-
-            //     onReleased: function(mouse) {
-            //         rippleAnim.stop();
-
-            //         glass.x_r = (mouse.x - glass.width * 0.5);
-            //         glass.y_r = (mouse.y - glass.height * 0.5);
-
-            //         glass.t_t = glass.t_m;
-            //         glass.t_1 = glass.t_e;
-
-            //         rippleAnim.start();
-            //     }
-            // }
-
-
-            // MouseArea {
-            //     anchors.fill: parent
-            //     acceptedButtons: Qt.LeftButton
-
-            //     onPressed: function(mouse) {
-            //         dropAnim.stop();
-            //         waveAnim.stop();
-
-            //         glass.x_r = mouse.x - glass.width * 0.5;
-            //         glass.y_r = mouse.y - glass.height * 0.5;
-
-            //         glass.t_d = glass.t_i;
-            //         glass.t_w = 0.0;
-            //         glass.releasePending = false;
-
-            //         dropAnim.restart();
-            //     }
-
-            //     onPositionChanged: function(mouse) {
-            //         if (!pressed)
-            //             return;
-
-            //         glass.x_r = mouse.x - glass.width * 0.5;
-            //         glass.y_r = mouse.y - glass.height * 0.5;
-            //     }
-
-            //     onReleased: function(mouse) {
-            //         glass.x_r = mouse.x - glass.width * 0.5;
-            //         glass.y_r = mouse.y - glass.height * 0.5;
-
-            //         glass.releasePending = true;
-
-            //         if (!dropAnim.running)
-            //             waveAnim.restart();
-            //     }
-            // }
-
-
-            // MouseArea {
-            //     anchors.fill: parent
-            //     acceptedButtons: Qt.LeftButton
-
-            //     onPressed: function(mouse) {
-            //         dropAnim.stop();
-            //         finishDropAnim.stop();
-            //         waveAnim.stop();
-
-            //         glass.x_r = mouse.x - glass.width * 0.5;
-            //         glass.y_r = mouse.y - glass.height * 0.5;
-
-            //         glass.t_d = glass.t_i;
-            //         glass.t_w = 0.0;
-
-            //         dropAnim.restart();
-            //     }
-
-            //     onPositionChanged: function(mouse) {
-            //         if (!pressed)
-            //             return;
-
-            //         glass.x_r = mouse.x - glass.width * 0.5;
-            //         glass.y_r = mouse.y - glass.height * 0.5;
-            //     }
-
-            //     onReleased: function(mouse) {
-            //         glass.x_r = mouse.x - glass.width * 0.5;
-            //         glass.y_r = mouse.y - glass.height * 0.5;
-
-            //         if (dropAnim.running) {
-            //             dropAnim.stop();
-            //             finishDropAnim.restart();
-            //         } else {
-            //             waveAnim.restart();
-            //         }
-            //     }
-            // }
-
 
             MouseArea {
                 id: mouseArea
@@ -512,49 +359,99 @@ ShellRoot {
                 acceptedButtons: Qt.LeftButton
 
                 onPressed: function(mouse) {
-                    rippleAnim.stop();
+                    const i = glass.nextRippleSlot;
 
-                    glass.x_r = mouse.x - glass.width * 0.5;
-                    glass.y_r = mouse.y - glass.height * 0.5;
+                    glass.nextRippleSlot = (i + 1) % 4;
+                    glass.pressedRippleSlot = i;
 
-                    glass.progress = glass.t_i;
-                    glass.animFrom = glass.t_i;
-
-                    rippleAnim.restart();
+                    glass.setRipple(i, Qt.vector4d(
+                        mouse.x - glass.width * 0.5,
+                        mouse.y - glass.height * 0.5,
+                        glass.clockTime,
+                        -1.0
+                    ));
                 }
 
                 onPositionChanged: function(mouse) {
-                    if (!pressed)
+                    const i = glass.pressedRippleSlot;
+
+                    if (!pressed || i < 0)
                         return;
 
-                    glass.x_r = mouse.x - glass.width * 0.5;
-                    glass.y_r = mouse.y - glass.height * 0.5;
+                    glass.moveRipple(
+                        i,
+                        mouse.x - glass.width * 0.5,
+                        mouse.y - glass.height * 0.5
+                    );
                 }
-
-                // onReleased: function(mouse) {
-                //     glass.x_r = mouse.x - glass.width * 0.5;
-                //     glass.y_r = mouse.y - glass.height * 0.5;
-
-                //     // A quick click is already animating.
-                //     // Don't interrupt it!
-                //     if (rippleAnim.running)
-                //         return;
-
-                //     // A long press was paused at t_m.
-                //     // Resume from precisely where we stopped.
-                //     glass.animFrom = glass.progress;
-                //     rippleAnim.restart();
-                // }
 
                 onReleased: function(mouse) {
-                    glass.x_r = mouse.x - glass.width * 0.5;
-                    glass.y_r = mouse.y - glass.height * 0.5;
+                    const i = glass.pressedRippleSlot;
 
-                    if (rippleAnim.paused)
-                        rippleAnim.resume();
+                    if (i < 0)
+                        return;
+
+                    const r = glass.getRipple(i);
+
+                    glass.setRipple(i, Qt.vector4d(
+                        mouse.x - glass.width * 0.5,
+                        mouse.y - glass.height * 0.5,
+                        r.z,
+                        glass.clockTime
+                    ));
+
+                    glass.pressedRippleSlot = -1;
                 }
 
+                onCanceled: {
+                    if (glass.pressedRippleSlot >= 0) {
+                        const i = glass.pressedRippleSlot;
+                        const r = glass.getRipple(i);
+
+                        glass.setRipple(i, Qt.vector4d(
+                            r.x, r.y, r.z, glass.clockTime
+                        ));
+
+                        glass.pressedRippleSlot = -1;
+                    }
+                }
             }
+
+
+            // MouseArea {
+            //     id: mouseArea
+            //     anchors.fill: parent
+            //     acceptedButtons: Qt.LeftButton
+
+            //     onPressed: function(mouse) {
+            //         rippleAnim.stop();
+
+            //         glass.x_r = mouse.x - glass.width * 0.5;
+            //         glass.y_r = mouse.y - glass.height * 0.5;
+
+            //         glass.progress = glass.t_i;
+            //         glass.animFrom = glass.t_i;
+
+            //         rippleAnim.restart();
+            //     }
+
+            //     onPositionChanged: function(mouse) {
+            //         if (!pressed)
+            //             return;
+
+            //         glass.x_r = mouse.x - glass.width * 0.5;
+            //         glass.y_r = mouse.y - glass.height * 0.5;
+            //     }
+
+            //     onReleased: function(mouse) {
+            //         glass.x_r = mouse.x - glass.width * 0.5;
+            //         glass.y_r = mouse.y - glass.height * 0.5;
+
+            //         if (rippleAnim.paused)
+            //             rippleAnim.resume();
+            //     }
+
+            // }
 
 
         }
