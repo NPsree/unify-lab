@@ -108,7 +108,7 @@ ShellRoot {
         // Environment map for the glass and metal shaders to sample.
         Image {
             id: environmentTexture
-            source: Qt.resolvedUrl("assets/back2.jpg") //unify-studio-env.png
+            source: Qt.resolvedUrl("assets/back.jpg") //unify-studio-env.png
             visible: false
             smooth: true
             mipmap: true
@@ -132,6 +132,7 @@ ShellRoot {
             width: Math.min(600, lab.width)
             height: Math.min(600, lab.height)
 
+            property real edgeBlend: 3.
             property real lensScale: Math.sqrt((width * height) / (500.0 * 300.0))
 
             // Optical / geometric parameters
@@ -257,7 +258,7 @@ ShellRoot {
             )
 
             // Ambience
-            property real environmentStrength: 4.0
+            property real environmentStrength: 2.0
 
             // Intersection solver
             property int maxIterations: 14
@@ -269,7 +270,7 @@ ShellRoot {
             property vector3d metalReflectance: Qt.vector3d(.8, 0.1, .5)
 
             // Visualization
-            property int debugMode: 4
+            property int debugMode: 5
 
             ShaderEffect {
                 anchors.fill: parent
@@ -286,6 +287,8 @@ ShellRoot {
                 property vector2d panelSize: Qt.vector2d(
                     width, height
                 )
+
+                property real edgeBlend: glass.edgeBlend
 
                 // Optical properties
                 property real mu: glass.refractiveIndex

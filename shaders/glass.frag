@@ -10,6 +10,8 @@ layout(std140, binding = 0) uniform buf {
 
     vec2 panelSize;
 
+    float edgeBlend;
+
     // Refraction Parameters
     float mu;
     float backgroundGap;
@@ -897,18 +899,30 @@ void render_blur() {
     vec2 p = pixel - panelSize * 0.5;
 
     Function F = field(p);
-    Function H = height(p);
-
-    float z0 = H.value;
     float q = F.value;
 
-    float aa = max(fwidth(q), 0.000001);
-    float mask = smoothstep(-aa, aa, q);
+    // float aa = max(fwidth(q), 0.000001);
+    // float mask = smoothstep(-aa, aa, q);
 
-    if (q <= aa) {
+    // if (q <= aa) {
+    //     fragColor = vec4(0.0);
+    //     return;
+    // }
+
+    if (q <= 0.0) {
         fragColor = vec4(0.0);
         return;
     }
+
+    Function H = height(p);
+
+    float z0 = H.value;
+
+    // Approximate signed distance to the boundary, in pixels
+    float edgeDistance = q / max(length(F.gradient), 0.00001);
+
+    // Blend refraction into the background over edgeBlend pixels
+    float edgeBlend = smoothstep(0.0, edgeBlend, edgeDistance);
 
     // Entry point on upper surface
     vec3 P0 = vec3(p, z0);
@@ -1020,7 +1034,17 @@ void render_blur() {
     float F_C = F0 + (1.0 - F0) * pow(1.0 - cosTheta, 5.0);
     vec3 colour = mix(rgb, reflection, F_C);
 
-    fragColor = vec4(colour, alpha) * mask * qt_Opacity;
+
+    // Original background at this pixel, without refraction
+    vec3 background = p2c(pixel).rgb;
+
+    // Gradually introduce the glass effect
+    vec3 finalColor = mix(background, colour, edgeBlend);
+
+    fragColor = vec4(finalColor, 1.0) * qt_Opacity;
+
+
+    // fragColor = vec4(colour, alpha) * mask * qt_Opacity;
 }
 
 void render_metal() {
@@ -1032,13 +1056,20 @@ void render_metal() {
 
     float q = F.value;
 
-    float aa = max(fwidth(q), 0.000001);
-    float mask = smoothstep(-aa, aa, q);
+    // float aa = max(fwidth(q), 0.000001);
+    // float mask = smoothstep(-aa, aa, q);
 
-    if (mask <= aa) {
+    if (q <= 0) {
         fragColor = vec4(0.0);
         return;
     }
+
+        // Approximate signed distance to the boundary, in pixels
+    float edgeDistance = q / max(length(F.gradient), 0.00001);
+
+    // Blend refraction into the background over edgeBlend pixels
+    float edgeBlend = smoothstep(0.0, edgeBlend, edgeDistance);
+
 
     // Surface geometry
     Function H = height(p);
@@ -1061,7 +1092,16 @@ void render_metal() {
 
     colour = linearToSrgb(colour);
 
-    fragColor = vec4(colour, 1.0) * mask * qt_Opacity;
+    // Original background at this pixel, without refraction
+    vec3 background = p2c(pixel).rgb;
+
+    // Gradually introduce the glass effect
+    vec3 finalColor = mix(background, colour, edgeBlend);
+
+    fragColor = vec4(finalColor, 1.0) * qt_Opacity;
+
+
+    // fragColor = vec4(colour, 1.0) * mask * qt_Opacity;
 
     // // Spectral sampling
     // int samples = max(colours, 2);
