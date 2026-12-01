@@ -43,7 +43,7 @@ ShellRoot {
             Image {
                 visible: true
                 anchors.fill: parent
-                source: Qt.resolvedUrl("assets/test2.jpg")
+                source: Qt.resolvedUrl("assets/test.jpg")
                 fillMode: Image.PreserveAspectCrop
                 smooth: true
                 z: 10
@@ -112,6 +112,7 @@ ShellRoot {
             visible: false
             smooth: true
             mipmap: true
+            layer.wrapMode: ShaderEffectSource.RepeatHorizontally
         }
 
         // Captures the test scene without including the glass itself.
@@ -128,8 +129,8 @@ ShellRoot {
             id: glass
             anchors.centerIn: parent
 
-            width: Math.min(300, lab.width)
-            height: Math.min(300, lab.height)
+            width: Math.min(600, lab.width)
+            height: Math.min(600, lab.height)
 
             property real lensScale: Math.sqrt((width * height) / (500.0 * 300.0))
 
@@ -145,8 +146,8 @@ ShellRoot {
             property real blurOffset: 1.0 * lensScale
 
             // Polynomial surface parameters
-            property real n_x: 2
-            property real n_y: 2
+            property real n_x: 4
+            property real n_y: 4
             property real n_z: 2
             property real amplitude: .47 //* lensScale
             property real amp_w: 3.0
@@ -224,7 +225,7 @@ ShellRoot {
 
             property real a: glass.width * 0.31
             property real g: glass.height * 0.31
-            property real b: 93.0 * lensScale //40.0
+            property real b: 40.0 * lensScale //40.0
 
             property real c: 0
             property real t: 0
@@ -263,12 +264,12 @@ ShellRoot {
             property int solverMode: 0
 
             // Metallic optical parameters
-            property real metalMu: .5
-            property real kappa: 4.0
-            property real roughness: 0
+            property real metalMu: 1.0
+            property real metalDispersion: .0
+            property vector3d metalReflectance: Qt.vector3d(.8, 0.1, .5)
 
             // Visualization
-            property int debugMode: 5
+            property int debugMode: 4
 
             ShaderEffect {
                 anchors.fill: parent
@@ -351,8 +352,8 @@ ShellRoot {
 
                 // Metallic optical parameters
                 property real metalMu: glass.metalMu
-                property real kappa: glass.kappa
-                property real roughness: glass.roughness
+                property real metalDispersion: glass.metalDispersion
+                property vector3d metalReflectance: glass.metalReflectance
 
                 // Visualization
                 property int debugMode: glass.debugMode

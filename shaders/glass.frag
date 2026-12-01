@@ -80,8 +80,8 @@ layout(std140, binding = 0) uniform buf {
 
     // Metallic Optical Parameters
     float metalMu;
-    float kappa;
-    float roughness;
+    float metalDispersion;
+    vec3 metalReflectance;
 
 };
 
@@ -102,6 +102,24 @@ struct Function {
 // ========================================================================
 // HELPERS
 // ========================================================================
+
+vec3 srgbToLinear(vec3 c) {
+    return mix(
+        c / 12.92,
+        pow((c + 0.055) / 1.055, vec3(2.4)),
+        step(vec3(0.04045), c)
+    );
+}
+
+vec3 linearToSrgb(vec3 c) {
+    c = max(c, vec3(0.0));
+
+    return mix(
+        12.92 * c,
+        1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055,
+        step(vec3(0.0031308), c)
+    );
+}
 
 float powInt(float x, uint n) {
     float result = 1.0;
@@ -138,6 +156,22 @@ vec3 wavelengthToRGB(float nm) {
         return vec3(1.0, (645.0 - nm) / 65.0, 0.0);
 
     return vec3(1.0, 0.0, 0.0);
+}
+
+float metal_F0_lambda(float lambda) {
+    if (lambda < 550.0) {
+        float t = clamp((lambda - 460.0) / 90.0, 0.0, 1.0);
+        return mix(metalReflectance.b, metalReflectance.g, t);
+    }
+    float t = clamp((lambda - 550.0) / 60.0, 0.0, 1.0);
+    return mix(metalReflectance.g, metalReflectance.r, t);
+}
+
+float kappa_lambda(float lambda, float mu_a) {
+    float F0 = clamp(metal_F0_lambda(lambda), 0.0, 0.9999);
+    float p = mu_a + 1.0;
+    float k2 = 4.0 * mu_a / (1.0 - F0) - p * p;
+    return sqrt(max(k2, 0.0));
 }
 
 vec4 p2c(vec2 point) {
@@ -284,6 +318,10 @@ float mu_lambda(float lambda) {
     return mu + (dispersion * 1000000 / (lambda * lambda));
 }
 
+float metal_mu_lambda(float lambda) {
+    return max(metalMu + metalDispersion * 1000000.0 * (1.0 / (lambda * lambda) - 1.0 / (550.0 * 550.0)), 0.001);
+}
+
 float fresnelExact(float cosI, float mu_a, float k) {
 
     cosI = clamp(cosI, 0.0, 1.0);
@@ -319,6 +357,23 @@ float fresnelExact(float cosI, float mu_a, float k) {
     float Rp = Rs * (p1 - p2) / (p1 + p2);
 
     return clamp(0.5 * (Rs + Rp), 0.0, 1.0);
+}
+
+float metal_fresnel_lambda(float cosI, float lambda) {
+
+    float mu_a = metal_mu_lambda(lambda);
+    float k_a  = kappa_lambda(lambda, mu_a);
+
+    return fresnelExact(cosI, mu_a, k_a);
+}
+
+vec3 metal_fresnel(float cosI) {
+
+    return vec3(
+        metal_fresnel_lambda(cosI, 610.0),
+        metal_fresnel_lambda(cosI, 550.0),
+        metal_fresnel_lambda(cosI, 460.0)
+    );
 }
 
 float transmission(float pathLength, vec3 spectralMask) {
@@ -362,21 +417,40 @@ vec2 rippleTimes(vec4 eventData) {
     return vec2(td, tw);
 }
 
+// vec3 sampleEnvironment(vec3 direction) {
+//     direction = normalize(direction);
+
+//     vec2 uv = vec2(
+//         0.5 + atan(direction.x, direction.z)
+//               * 0.15915494309,
+
+//         0.5 + asin(clamp(direction.y, -1.0, 1.0))
+//               * 0.31830988618
+//     );
+
+//     return texture(environmentMap, uv).rgb;
+// }
+
+// vec3 sampleEnvironment(vec3 direction, float rough) {
+
+//     direction = normalize(direction);
+
+//     vec2 uv = vec2(
+//         0.5 + atan(direction.x, direction.z)
+//               * 0.15915494309,
+
+//         0.5 + asin(clamp(direction.y, -1.0, 1.0))
+//               * 0.31830988618
+//     );
+
+//     rough = clamp(rough, 0.0, 1.0);
+
+//     float lod = rough * 8.0;
+
+//     return textureLod(environmentMap, uv, lod).rgb;
+// }
+
 vec3 sampleEnvironment(vec3 direction) {
-    direction = normalize(direction);
-
-    vec2 uv = vec2(
-        0.5 + atan(direction.x, direction.z)
-              * 0.15915494309,
-
-        0.5 + asin(clamp(direction.y, -1.0, 1.0))
-              * 0.31830988618
-    );
-
-    return texture(environmentMap, uv).rgb;
-}
-
-vec3 sampleEnvironment(vec3 direction, float rough) {
 
     direction = normalize(direction);
 
@@ -388,11 +462,19 @@ vec3 sampleEnvironment(vec3 direction, float rough) {
               * 0.31830988618
     );
 
-    rough = clamp(rough, 0.0, 1.0);
+    vec2 dx = dFdx(uv);
+    vec2 dy = dFdy(uv);
 
-    float lod = rough * 8.0;
+    // Correct horizontal wrapping discontinuity
+    dx.x -= round(dx.x);
+    dy.x -= round(dy.x);
 
-    return textureLod(environmentMap, uv, lod).rgb;
+    return textureGrad(
+        environmentMap,
+        uv,
+        dx,
+        dy
+    ).rgb;
 }
 
 // ========================================================================
@@ -953,7 +1035,7 @@ void render_metal() {
     float aa = max(fwidth(q), 0.000001);
     float mask = smoothstep(-aa, aa, q);
 
-    if (q <= 0.0) {
+    if (mask <= aa) {
         fragColor = vec4(0.0);
         return;
     }
@@ -970,16 +1052,55 @@ void render_metal() {
     // Angle of incidence
     float cosI = clamp(dot(-I, N), 0.0, 1.0);
 
-    // Exact Fresnel reflectance
-    float F_C = fresnelExact(cosI, metalMu, kappa);
-
     // Environment reflection
-    vec3 reflection = sampleEnvironment(R);
+    vec3 reflection = srgbToLinear(sampleEnvironment(R));
 
-    // Final metallic colour
+    vec3 F_C = metal_fresnel(cosI);
+
     vec3 colour = reflection * F_C;
 
+    colour = linearToSrgb(colour);
+
     fragColor = vec4(colour, 1.0) * mask * qt_Opacity;
+
+    // // Spectral sampling
+    // int samples = max(colours, 2);
+
+    // float step_size = 370.0 / float(samples - 1);
+
+    // vec3 rgbSum = vec3(0.0);
+    // vec3 weightSum = vec3(0.0);
+
+    // for (int i = 0; i < samples; i++) {
+
+    //     float lambda = 380.0 + float(i) * step_size;
+
+    //     vec3 spectralMask = wavelengthToRGB(lambda);
+
+    //     // Complex refractive index
+    //     float mu_a = metal_mu_lambda(lambda);
+    //     float k_a = kappa_lambda(lambda, mu_a);
+
+    //     // Exact conductor Fresnel
+    //     float F_C = fresnelExact(cosI, mu_a, k_a);
+
+    //     // Accumulate wavelength-dependent reflectance
+    //     rgbSum += F_C * spectralMask;
+    //     weightSum += spectralMask;
+    // }
+
+    // // Effective RGB reflectance
+    // vec3 reflectance = rgbSum / max(
+    //     weightSum,
+    //     vec3(0.00001)
+    // );
+
+    // // Apply reflectance in linear colour space
+    // vec3 colour = reflection * reflectance;
+
+    // colour = linearToSrgb(colour);
+
+    // fragColor = vec4(colour, 1.0) * mask * qt_Opacity;
 }
 
 // =========================================================================
