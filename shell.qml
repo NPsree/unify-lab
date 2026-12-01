@@ -43,7 +43,7 @@ ShellRoot {
             Image {
                 visible: true
                 anchors.fill: parent
-                source: Qt.resolvedUrl("assets/test.jpg")
+                source: Qt.resolvedUrl("assets/test2.jpg")
                 fillMode: Image.PreserveAspectCrop
                 smooth: true
                 z: 10
@@ -108,9 +108,10 @@ ShellRoot {
         // Environment map for the glass and metal shaders to sample.
         Image {
             id: environmentTexture
-            source: Qt.resolvedUrl("assets/unify-studio-env.png")
+            source: Qt.resolvedUrl("assets/back2.jpg") //unify-studio-env.png
             visible: false
             smooth: true
+            mipmap: true
         }
 
         // Captures the test scene without including the glass itself.
@@ -127,8 +128,8 @@ ShellRoot {
             id: glass
             anchors.centerIn: parent
 
-            width: Math.min(700, lab.width)
-            height: Math.min(700, lab.height)
+            width: Math.min(300, lab.width)
+            height: Math.min(300, lab.height)
 
             property real lensScale: Math.sqrt((width * height) / (500.0 * 300.0))
 
@@ -144,20 +145,20 @@ ShellRoot {
             property real blurOffset: 1.0 * lensScale
 
             // Polynomial surface parameters
-            property real n_x: 4
-            property real n_y: 4
+            property real n_x: 2
+            property real n_y: 2
             property real n_z: 2
-            property real amplitude: .67 * lensScale
+            property real amplitude: .47 //* lensScale
             property real amp_w: 3.0
             property real amp_d: 4.25
             property real v_wave: 170 * lensScale
             property real rate_exp: 0.7
             property real c_w: 0.0012 / (lensScale * lensScale)
             property real c_d: 0.0015 / (lensScale * lensScale)
-            property real d_w: 0.32739
+            property real d_w: 0.52739
             property real d_d: 13.3
             property real n_r: 1
-            property real c_o: 0.34
+            property real c_o: 0.//34
             property real c_f: 0.74
             property real x_r: 250.64
             property real y_r: -290
@@ -221,9 +222,9 @@ ShellRoot {
                 }
             }
 
-            property real a: glass.width * 0.35
-            property real g: glass.height * 0.35
-            property real b: 40.0 * lensScale
+            property real a: glass.width * 0.31
+            property real g: glass.height * 0.31
+            property real b: 93.0 * lensScale //40.0
 
             property real c: 0
             property real t: 0
@@ -254,23 +255,32 @@ ShellRoot {
                 1.0, 0.0, 0.7, 0.0000003 / (lensScale * lensScale * lensScale)
             )
 
+            // Ambience
+            property real environmentStrength: 4.0
+
             // Intersection solver
             property int maxIterations: 14
             property int solverMode: 0
 
+            // Metallic optical parameters
+            property real metalMu: .5
+            property real kappa: 4.0
+            property real roughness: 0
+
             // Visualization
-            property int debugMode: 4
+            property int debugMode: 5
 
             ShaderEffect {
                 anchors.fill: parent
 
                 property var source: sceneTexture
-                // property var environmentMap: environmentTexture
                 // property var source: blurBaseTex
                 property var blur1: kawase1Tex
                 property var blur2: kawase2Tex
                 property var blur3: kawase3Tex
                 property var blur4: kawase4Tex
+                property var environmentMap: environmentTexture
+
 
                 property vector2d panelSize: Qt.vector2d(
                     width, height
@@ -332,9 +342,17 @@ ShellRoot {
                 // Absorption Parameters
                 property vector4d tintParams: glass.tintParams
 
+                // Ambience
+                property real environmentStrength: glass.environmentStrength
+
                 // Intersection solver
                 property int maxIterations: glass.maxIterations
                 property int solverMode: glass.solverMode
+
+                // Metallic optical parameters
+                property real metalMu: glass.metalMu
+                property real kappa: glass.kappa
+                property real roughness: glass.roughness
 
                 // Visualization
                 property int debugMode: glass.debugMode

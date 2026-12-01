@@ -75,6 +75,14 @@ layout(std140, binding = 0) uniform buf {
     // Tint Parameters
     vec4 tintParams;
 
+    // Ambience
+    float environmentStrength;
+
+    // Metallic Optical Parameters
+    float metalMu;
+    float kappa;
+    float roughness;
+
 };
 
 layout(binding = 1) uniform sampler2D source;
@@ -82,6 +90,7 @@ layout(binding = 2) uniform sampler2D blur1;
 layout(binding = 3) uniform sampler2D blur2;
 layout(binding = 4) uniform sampler2D blur3;
 layout(binding = 5) uniform sampler2D blur4;
+layout(binding = 6) uniform sampler2D environmentMap;
 
 #define p_r vec2(x_r, y_r)
 
@@ -275,6 +284,43 @@ float mu_lambda(float lambda) {
     return mu + (dispersion * 1000000 / (lambda * lambda));
 }
 
+float fresnelExact(float cosI, float mu_a, float k) {
+
+    cosI = clamp(cosI, 0.0, 1.0);
+
+    if (mu_a == 1.0 && k == 0.0)
+        return 0.0;
+
+    if (cosI <= 0.0)
+        return 1.0;
+
+    float cos2 = cosI * cosI;
+    float sin2 = 1.0 - cos2;
+
+    float mu2 = mu_a * mu_a;
+    float k2 = k * k;
+
+    float q = mu2 - k2 - sin2;
+
+    float ab2 = sqrt(q * q + 4.0 * mu2 * k2);
+
+    float a = sqrt(max(0.5 * (ab2 + q), 0.0));
+
+    // Perpendicular polarization
+    float s1 = ab2 + cos2;
+    float s2 = 2.0 * a * cosI;
+
+    float Rs = (s1 - s2) / (s1 + s2);
+
+    // Parallel polarization
+    float p1 = ab2 * cos2 + sin2 * sin2;
+    float p2 = s2 * sin2;
+
+    float Rp = Rs * (p1 - p2) / (p1 + p2);
+
+    return clamp(0.5 * (Rs + Rp), 0.0, 1.0);
+}
+
 float transmission(float pathLength, vec3 spectralMask) {
 
     vec3 tint = clamp(tintParams.rgb, 0.0, 1.0);
@@ -316,6 +362,38 @@ vec2 rippleTimes(vec4 eventData) {
     return vec2(td, tw);
 }
 
+vec3 sampleEnvironment(vec3 direction) {
+    direction = normalize(direction);
+
+    vec2 uv = vec2(
+        0.5 + atan(direction.x, direction.z)
+              * 0.15915494309,
+
+        0.5 + asin(clamp(direction.y, -1.0, 1.0))
+              * 0.31830988618
+    );
+
+    return texture(environmentMap, uv).rgb;
+}
+
+vec3 sampleEnvironment(vec3 direction, float rough) {
+
+    direction = normalize(direction);
+
+    vec2 uv = vec2(
+        0.5 + atan(direction.x, direction.z)
+              * 0.15915494309,
+
+        0.5 + asin(clamp(direction.y, -1.0, 1.0))
+              * 0.31830988618
+    );
+
+    rough = clamp(rough, 0.0, 1.0);
+
+    float lod = rough * 8.0;
+
+    return textureLod(environmentMap, uv, lod).rgb;
+}
 
 // ========================================================================
 // GLASS CALCULUS
@@ -745,7 +823,7 @@ void render_blur() {
     float aa = max(fwidth(q), 0.000001);
     float mask = smoothstep(-aa, aa, q);
 
-    if (q <= 0.0) {
+    if (q <= aa) {
         fragColor = vec4(0.0);
         return;
     }
@@ -846,9 +924,63 @@ void render_blur() {
     vec3 rgb = rgbSum / max(weightSum, vec3(0.00001));
     float alpha = alphaSum / float(samples);
 
-    fragColor = vec4(rgb, alpha) * mask * qt_Opacity;
+    // ============================================================
+    // Environment Rflection
+    // ============================================================
+
+    vec3 R = reflect(I, N);
+    vec3 reflection = environmentStrength * sampleEnvironment(R);
+    float F0 = (mu - 1.0) / (mu + 1.0);
+
+    // Fresnel Calculation
+    F0 *= F0;
+    float cosTheta = clamp(dot(-I, N), 0.0, 1.0);
+    float F_C = F0 + (1.0 - F0) * pow(1.0 - cosTheta, 5.0);
+    vec3 colour = mix(rgb, reflection, F_C);
+
+    fragColor = vec4(colour, alpha) * mask * qt_Opacity;
 }
 
+void render_metal() {
+
+    vec2 pixel = qt_TexCoord0 * panelSize;
+    vec2 p = pixel - panelSize * 0.5;
+
+    Function F = field(p);
+
+    float q = F.value;
+
+    float aa = max(fwidth(q), 0.000001);
+    float mask = smoothstep(-aa, aa, q);
+
+    if (q <= 0.0) {
+        fragColor = vec4(0.0);
+        return;
+    }
+
+    // Surface geometry
+    Function H = height(p);
+
+    vec3 I = vec3(0.0, 0.0, -1.0);
+    vec3 N = normalize(vec3(-H.gradient, 1.0));
+
+    // Reflection direction
+    vec3 R = reflect(I, N);
+
+    // Angle of incidence
+    float cosI = clamp(dot(-I, N), 0.0, 1.0);
+
+    // Exact Fresnel reflectance
+    float F_C = fresnelExact(cosI, metalMu, kappa);
+
+    // Environment reflection
+    vec3 reflection = sampleEnvironment(R);
+
+    // Final metallic colour
+    vec3 colour = reflection * F_C;
+
+    fragColor = vec4(colour, 1.0) * mask * qt_Opacity;
+}
 
 // =========================================================================
 // MODE PICKER
@@ -874,6 +1006,10 @@ void main() {
 
         case 4:
             render_blur();
+            break;
+
+        case 5:
+            render_metal();
             break;
     }
 }
